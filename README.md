@@ -8,7 +8,7 @@
 - 支持 GitHub Actions 定时（每天 09:30 北京时间）或本机计划任务
 - 支持企业微信 / Server酱 / Bark / Telegram 推送
 
-> 参考仓库 `923149572/traesignup` 在当前网络环境（GitHub 被阻断）打不开，所以这里是独立实现，没有照抄代码。另外：**签到接口是 WorkBuddy 的内部接口，本项目不能凭空知道它**，所以第一步的抓包是必须的——文档里把步骤写到了可以直接照做的程度。
+> 姊妹项目 `923149572/traesignup` 是 TraeCode 版的同类工具；本仓库是独立实现，没有照抄它的代码，取数方式也不一样（那里是 Cookie 换 JWT，这里是重放你自己的签到请求）。另外：**签到接口是 WorkBuddy 的内部接口，本项目不能凭空知道它**，所以第一步的抓包是必须的——文档里把步骤写到了可以直接照做的程度。
 
 ---
 
@@ -373,6 +373,20 @@ Set-ScheduledTask -TaskName 'WorkBuddyGrowthPoll' -Action (New-ScheduledTaskActi
 ```
 
 > 坑：`-WindowStyle Hidden` 必须是 **powershell 的参数**。如果改用 `Start-Process ... -WindowStyle Hidden` 启动，Windows 会把进程的**第一个窗口**也隐藏，弹窗就永远看不见了。
+
+---
+
+## 和 traesignup 的差别
+
+| | 本仓库（workbuddySignUp） | traesignup |
+| --- | --- | --- |
+| 平台 | WorkBuddy | TraeCode |
+| 语言 | TypeScript（Node 20） | Python 3 |
+| 凭据 | 自己抓的 cURL 原样重放，配置在 `config.yaml` | 网站 Cookie 换 JWT，走 secret |
+| 判定 | `expect` 段可配（成功 / 已签到 / 失效） | 脚本内写死 |
+| 跑法 | GitHub Actions 或本机计划任务 | GitHub Actions |
+
+共同点：都只动自己账号的一天一次签到，不碰验证码、签名和风控。
 
 ---
 
