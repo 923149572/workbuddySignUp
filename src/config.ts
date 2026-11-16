@@ -44,10 +44,19 @@ export interface Config {
   request: RequestConfig;
   expect: ExpectConfig;
   options: Options;
+  auth: AuthConfig;
   notify?: NotifyConfig;
   /** 非致命问题，例如某个环境变量没设置 */
   warnings: string[];
   sourcePath: string;
+}
+
+export interface AuthConfig {
+  /**
+   * 从 `Authorization: Bearer <JWT>` 里取出 sub，自动补成 X-User-Id。
+   * 有些接口（例如 WorkBuddy 的 billing）要求带一个用户标识，而它就在 token 里。
+   */
+  deriveUserIdFromToken: boolean;
 }
 
 export class ConfigError extends Error {}
@@ -93,6 +102,34 @@ function asValueList(value: unknown): Array<string | number> | undefined {
     if (typeof item === "string" || typeof item === "number") out.push(item);
   }
   return out;
+}
+
+function asBoolean(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  return undefined;
+}
+
+/** `Bearer xxx` → `xxx` */
+export function bearerToken(authorization: string | undefined): string {
+  if (!authorization) return "";
+  const match = /^bearer\s+(\S+)$/i.exec(authorization.trim());
+  return match?.[1] ?? "";
+}
+
+/** 解出 JWT 的 payload；不是 JWT 或解不出来就返回 undefined（不校验签名） */
+export function decodeJwtPayload(token: string): Dict | undefined {
+  const parts = token.split(".");
+  const payload = parts[1];
+  if (parts.length < 2 || !payload) return undefined;
+  try {
+    const normalized = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const parsed: unknown = JSON.parse(Buffer.from(normalized, "base64").toString("utf8"));
+    return isDict(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 interface EnvExpansion {
@@ -143,9 +180,9 @@ function setHeader(headers: Record<string, string>, name: string, value: string)
 
 export function loadConfig(
   configPath: string,
-  options: { requireCookie?: boolean; allowPlaceholder?: boolean } = {},
+  options: { requireCredential?: boolean; allowPlaceholder?: boolean } = {},
 ): Config {
-  const requireCookie = options.requireCookie ?? true;
+  const requireCredential = options.requireCredential ?? true;
   const allowPlaceholder = options.allowPlaceholder ?? false;
   const absolute = resolve(configPath);
   if (!existsSync(absolute)) {
@@ -194,6 +231,15 @@ export function loadConfig(
   const headerCookie = getHeader(headers, "cookie")?.trim() ?? "";
   const cookie = accountCookie || headerCookie;
 
+  const rawAuthorization = getHeader(headers, "authorization")?.trim() ?? "";
+  const bearer = bearerToken(rawAuthorization);
+  // `Authorization: Bearer ${WB_TOKEN}` 里变量没注入时只剩下 "Bearer"，按没凭据处理
+  const authorization = bearer ? rawAuthorization : rawAuthorization && !/^bearer$/i.test(rawAuthorization) ? rawAuthorization : "";
+  const authRaw = isDict(expanded.auth) ? expanded.auth : {};
+  const auth: AuthConfig = {
+    deriveUserIdFromToken: asBoolean(authRaw.derive_user_id_from_token) ?? false,
+  };
+
   const url = asString(requestRaw.url)?.trim() ?? "";
   const method = (asString(requestRaw.method)?.trim() || "POST").toUpperCase();
 
@@ -220,16 +266,40 @@ export function loadConfig(
   if (!/^https?:\/\//i.test(url)) {
     throw new ConfigError(`request.url 必须以 http:// 或 https:// 开头，当前是：${url}`);
   }
-  if (requireCookie && !cookie) {
+  if (requireCredential && !cookie && !authorization) {
     throw new ConfigError(
       [
-        "Cookie 为空。签到依赖登录态，需要把浏览器/客户端里的 Cookie 整段复制过来：",
-        "  1. 填到 config.yaml 的 account.cookie（或在抓包时由 capture 自动带入）",
-        "  2. 或设置环境变量 WB_COOKIE 并在配置里写 cookie: \"${WB_COOKIE}\"",
+        "没有登录凭据。签到依赖登录态，二选一：",
+        "  1. Cookie 方案：把浏览器/客户端里的 Cookie 整段复制到 config.yaml 的 account.cookie",
+        "     （或在抓包时由 capture 自动带入），也可用环境变量：cookie: \"${WB_COOKIE}\"",
+        "  2. Token 方案（推荐，GitHub Actions 就是用它）：在 request.headers 里加",
+        "     Authorization: \"Bearer ${WB_TOKEN}\"，并可选开启 auth.derive_user_id_from_token",
+        rawAuthorization ? '当前 Authorization 头里只有 "Bearer"，后面的 token 是空的（WB_TOKEN 没设置？）' : "",
       ].join("\n"),
     );
   }
   if (cookie) setHeader(headers, "Cookie", cookie);
+
+  if (authorization) {
+    const claims = bearer ? decodeJwtPayload(bearer) : undefined;
+    if (auth.deriveUserIdFromToken) {
+      const existingUserId = getHeader(headers, "x-user-id")?.trim() ?? "";
+      const sub = typeof claims?.sub === "string" ? claims.sub.trim() : "";
+      if (!existingUserId && sub) {
+        setHeader(headers, "X-User-Id", sub);
+      } else if (!existingUserId && !sub) {
+        warnings.push(
+          "auth.derive_user_id_from_token 已开启，但 Authorization 不是可解析的 JWT（或缺 sub），X-User-Id 没有自动补齐",
+        );
+      }
+    }
+    const exp = typeof claims?.exp === "number" ? claims.exp : undefined;
+    if (exp !== undefined && exp * 1000 <= Date.now()) {
+      warnings.push(
+        `Bearer token 已于 ${new Date(exp * 1000).toISOString()} 过期，请重新导出并更新 secret WB_TOKEN`,
+      );
+    }
+  }
   if (!getHeader(headers, "user-agent")) {
     setHeader(
       headers,
@@ -282,19 +352,26 @@ export function loadConfig(
     request: { method, url, headers, body },
     expect,
     options: runtimeOptions,
+    auth,
     notify,
     warnings,
     sourcePath: absolute,
   };
 }
 
+/** 这份配置带没带登录凭据（Cookie 或 Authorization 之一） */
+export function hasCredential(config: Config): boolean {
+  return Boolean(config.account.cookie) || Boolean(bearerToken(getHeader(config.request.headers, "authorization")));
+}
+
 /** doctor 用的脱敏预览 */
 export function describeConfig(config: Config): Array<[string, string]> {
   const { request } = config;
+  const token = bearerToken(getHeader(request.headers, "authorization"));
   const rows: Array<[string, string]> = [
     ["配置文件", config.sourcePath],
     ["账号名称", config.account.name],
-    ["Cookie", maskSecret(config.account.cookie, 8, 6)],
+    ["登录凭据", token ? `Bearer ${maskSecret(token, 10, 6)}` : config.account.cookie ? `Cookie ${maskSecret(config.account.cookie, 8, 6)}` : "(无)"],
     ["请求方法", request.method],
     ["请求地址", request.url],
     ["请求头", Object.keys(request.headers).join(", ") || "(无)"],

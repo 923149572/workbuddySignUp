@@ -12,6 +12,7 @@
     "capture": "tsx src/cli.ts capture",
     "doctor": "tsx src/cli.ts doctor",
     "history": "tsx src/cli.ts history",
+    "token": "node scripts/export-token.mjs",
     "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },

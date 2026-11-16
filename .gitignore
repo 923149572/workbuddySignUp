@@ -6,6 +6,10 @@ config.yaml
 config.local.yaml
 curl.txt
 
+# npm run token 导出的东西等同于登录态
+token.txt
+*.token
+
 # 运行记录
 data/
 

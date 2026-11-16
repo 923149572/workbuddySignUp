@@ -61,6 +61,7 @@ function makeConfig(path: string, overrides: Partial<Config["expect"]> = {}): Co
     },
     expect: { ...DEFAULT_EXPECT, ...overrides },
     options: { ...DEFAULT_OPTIONS, retries: 0, timeout_ms: 3000 },
+    auth: { deriveUserIdFromToken: false },
     warnings: [],
     sourcePath: "inline",
   };

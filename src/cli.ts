@@ -7,7 +7,7 @@ import {
   exitCodeFor,
   type CheckinResult,
 } from "./checkin.js";
-import { ConfigError, describeConfig, loadConfig, type Config } from "./config.js";
+import { bearerToken, ConfigError, describeConfig, hasCredential, loadConfig, type Config } from "./config.js";
 import { CurlParseError, parseCurl } from "./curl.js";
 import { appendHistory, readHistory, readState, writeState } from "./history.js";
 import { log, setVerbose } from "./logger.js";
@@ -74,7 +74,7 @@ function printResult(result: CheckinResult): void {
   if (result.message) log.detail(`返回：${truncate(result.message, 300)}`);
 
   if (result.status === "expired") {
-    log.detail("处理办法：重新登录 WorkBuddy，按 README「第一步」重抓 Cookie，更新 config.yaml 的 account.cookie");
+    log.detail("处理办法：凭据失效。Token 方案就重新导出 token 并更新 secret WB_TOKEN；Cookie 方案就按 README 重抓 Cookie");
   }
   if (result.status === "failed") {
     log.detail(`原始返回：${truncate(result.rawBody, 400) || "(空)"}`);
@@ -105,7 +105,13 @@ async function cmdCheckin(values: Record<string, unknown>): Promise<number> {
     log.info("dry-run：以下请求不会被发送");
     log.detail(`${config.request.method} ${config.request.url}`);
     for (const [key, value] of Object.entries(config.request.headers)) {
-      const shown = key.toLowerCase() === "cookie" ? maskSecret(value, 8, 6) : value;
+      const lower = key.toLowerCase();
+      const shown =
+        lower === "cookie"
+          ? maskSecret(value, 8, 6)
+          : lower === "authorization"
+            ? `Bearer ${maskSecret(bearerToken(value), 10, 6)}`
+            : value;
       log.detail(`${key}: ${shown}`);
     }
     if (config.request.body) log.detail(`Body: ${truncate(config.request.body, 400)}`);
@@ -198,8 +204,8 @@ function cmdCapture(values: Record<string, unknown>): number {
 async function cmdDoctor(values: Record<string, unknown>): Promise<number> {
   let config: Config;
   try {
-    config = loadConfig(String(values.config ?? "config.yaml"), {
-      requireCookie: false,
+  config = loadConfig(String(values.config ?? "config.yaml"), {
+      requireCredential: false,
       allowPlaceholder: true,
     });
   } catch (error) {
@@ -215,16 +221,16 @@ async function cmdDoctor(values: Record<string, unknown>): Promise<number> {
     log.detail(`${key.padEnd(14, " ")} ${value}`);
   }
   for (const warning of config.warnings) log.warn(warning);
-  if (!config.account.cookie) {
-    log.warn("Cookie 为空：签到大概率会返回未登录，请先抓包并把 Cookie 写进配置");
+  if (!hasCredential(config)) {
+    log.warn("没有 Cookie 也没有 Authorization：签到大概率会返回未登录，先把凭据写进配置");
   }
   if (config.request.url.includes("REPLACE_ME")) {
     log.warn("request.url 还是占位符，先运行 npm run capture");
   }
 
   if (values["print-response"]) {
-    if (!config.account.cookie) {
-      log.fail("没有 Cookie，无法发送真实请求");
+    if (!hasCredential(config)) {
+      log.fail("没有 Cookie 也没有 Authorization，无法发送真实请求");
       return 2;
     }
     log.title("真实请求（会把这次签到真的发出去）");
@@ -245,7 +251,7 @@ function cmdHistory(values: Record<string, unknown>): number {
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 10;
   let config: Config | undefined;
   try {
-    config = loadConfig(String(values.config ?? "config.yaml"), { requireCookie: false });
+    config = loadConfig(String(values.config ?? "config.yaml"), { requireCredential: false });
   } catch {
     config = undefined;
   }
