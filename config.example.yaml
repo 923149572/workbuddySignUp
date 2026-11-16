@@ -1,0 +1,63 @@
+# ============================================================
+# WorkBuddy 每日签到配置
+# 复制成 config.yaml 后再改：
+#   Windows:  Copy-Item config.example.yaml config.yaml
+#   macOS/Linux: cp config.example.yaml config.yaml
+#
+# 推荐流程：先跑 `npm run capture -- --from-curl curl.txt`，
+# 让脚本把抓到的请求自动写进这里，再按需微调 expect 段。
+# ============================================================
+
+account:
+  # 只用于日志/通知里区分账号，随便写
+  name: "我的 WorkBuddy"
+  # 从浏览器 / 客户端抓到的 Cookie 原文（形如 `a=1; b=2`）。
+  # 支持环境变量占位：GitHub Actions 里把它写成 ${WB_COOKIE}。
+  cookie: "${WB_COOKIE}"
+
+# ---------- 签到请求：由 capture 自动生成，也可手填 ----------
+request:
+  method: POST
+  url: "https://open.workbuddy.cn/REPLACE_ME/checkin"
+  headers:
+    Content-Type: "application/json"
+    # 抓包时原始请求里的头可以整段照抄，常见的有：
+    # User-Agent: "Mozilla/5.0 ..."
+    # Origin: "https://www.workbuddy.cn"
+    # Referer: "https://www.workbuddy.cn/"
+  # 请求体原样照抄；GET 请求留空即可
+  body: '{}'
+
+# ---------- 返回结果如何判定 ----------
+# 不同接口返回结构不同，跑 `npm run doctor -- --print-response` 看一眼
+# 原始返回，再按需改这里即可，不用改代码。
+expect:
+  # 状态码字段路径，支持 a.b[0].c 这种写法；留空则自动探测
+  # code / errcode / errCode / ret / status / data.code
+  code_path: "code"
+  # 视为“签到成功”的取值（字符串/数字都行）
+  success_values: [0, 200, "success", "ok"]
+  # 视为“今天已经签过”的取值，按成功处理
+  already_values: [1001, 40001]
+  # 视为“登录态失效”的取值 / HTTP 状态，触发提醒重抓 Cookie
+  auth_expired_values: [401, 403]
+  # 消息字段与奖励字段（用于日志和推送）
+  message_path: "msg"
+  reward_path: "data.reward"
+
+# ---------- 运行参数 ----------
+options:
+  timeout_ms: 15000
+  retries: 2
+  timezone: "Asia/Shanghai"
+  history_file: "data/history.jsonl"
+  state_file: "data/state.json"
+
+# ---------- 推送（可选，不需要就整段删掉）----------
+# notify:
+#   wecom: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx"
+#   serverchan: "SCTxxxxxxxx"          # Server酱 SendKey
+#   bark: "https://api.day.app/xxxxx"  # Bark 完整推送地址
+#   telegram:
+#     token: "${TG_BOT_TOKEN}"
+#     chat_id: "${TG_CHAT_ID}"

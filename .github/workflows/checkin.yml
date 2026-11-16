@@ -1,0 +1,60 @@
+name: WorkBuddy 每日签到
+
+on:
+  schedule:
+    # 01:30 UTC = 09:30 北京时间；cron 只认 UTC，改时间记得换算
+    - cron: "30 1 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "只打印请求，不真正签到"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workbuddy-checkin
+  cancel-in-progress: false
+
+jobs:
+  checkin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 还原配置（来自 secret）
+        env:
+          WB_CONFIG_YAML: ${{ secrets.WB_CONFIG_YAML }}
+        run: |
+          if [ -z "$WB_CONFIG_YAML" ]; then
+            echo "::error::缺少 repository secret WB_CONFIG_YAML（把整个 config.yaml 内容贴进去）"
+            exit 1
+          fi
+          printf '%s\n' "$WB_CONFIG_YAML" > config.yaml
+
+      - name: 签到
+        run: npx tsx src/cli.ts checkin ${{ inputs.dry_run && '--dry-run' || '' }}
+
+      - name: 上传签到记录
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkin-history
+          path: |
+            data/history.jsonl
+            data/state.json
+          if-no-files-found: ignore
+          retention-days: 30

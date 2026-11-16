@@ -1,0 +1,14 @@
+node_modules/
+dist/
+
+# 含 Cookie，绝对不要提交
+config.yaml
+config.local.yaml
+curl.txt
+
+# 运行记录
+data/
+
+# 本地抓包/调试产物
+_wb/
+*.har
