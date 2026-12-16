@@ -22,9 +22,10 @@
  * 安全提示：token 等同于你的登录态，别提交、别贴到公开地方。
  */
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const EXE_CANDIDATES = [
   process.env.WORKBUDDY_EXE,
@@ -179,6 +180,45 @@ function findExisting(candidates, what) {
   throw new Error(`没找到${what}。候选路径都试过了：\n  ${candidates.join("\n  ")}`);
 }
 
+/**
+ * 新版 WorkBuddy 的 WorkBuddy.exe 只是一个启动器：它会把 activation-log 打到
+ * stdout，真正的 Electron 在 versions/<版本>/WorkBuddy-app.exe。
+ * 助手需要的是能响应 ELECTRON_RUN_AS_NODE 的后者，所以这里把启动器换成运行时。
+ */
+export function resolveRuntimeExe(exePath) {
+  const installDir = dirname(exePath);
+  const versionsDir = join(installDir, "versions");
+  if (!existsSync(versionsDir)) return exePath;
+
+  const candidates = [];
+  try {
+    const record = readFileSync(join(installDir, "activation.record"), "utf8")
+      .split(/\r?\n/)
+      .map((line) => line.trim());
+    // activation.record 第 4 行是当前健康版本；只接受像版本号的内容。
+    if (/^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z.-]+)?$/.test(record[3] ?? "")) {
+      candidates.push(record[3]);
+    }
+  } catch {
+    // 老版本客户端没有这个文件，继续按目录里的版本兜底。
+  }
+  try {
+    const installed = readdirSync(versionsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+      .map((entry) => entry.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    candidates.push(...installed);
+  } catch {
+    // 读不到 versions 就按原路径试。
+  }
+
+  for (const version of candidates) {
+    const runtime = join(versionsDir, version, "WorkBuddy-app.exe");
+    if (existsSync(runtime)) return runtime;
+  }
+  return exePath;
+}
+
 function decodeJwt(token) {
   const payload = token.split(".")[1];
   if (!payload) return undefined;
@@ -216,18 +256,34 @@ function callHelper(exe, envelope) {
     });
     child.on("close", () => {
       clearTimeout(timer);
-      try {
-        const parsed = JSON.parse(stdout.trim());
-        if (parsed?.ok && typeof parsed.accessToken === "string") return resolve(parsed.accessToken);
-        const reason = AUTH_REASONS[parsed?.reason] ?? parsed?.reason ?? "解密失败";
-        return reject(new Error(reason));
-      } catch {
-        reject(new Error(`${AUTH_REASONS.HELPER_PROTOCOL}${stderr.trim() ? `：${stderr.trim().slice(0, 300)}` : ""}`));
+      const parsed = parseHelperOutput(stdout);
+      if (!parsed) {
+        return reject(new Error(`${AUTH_REASONS.HELPER_PROTOCOL}${stderr.trim() ? `：${stderr.trim().slice(0, 300)}` : ""}`));
       }
+      if (parsed.ok && typeof parsed.accessToken === "string") return resolve(parsed.accessToken);
+      const reason = AUTH_REASONS[parsed.reason] ?? parsed.reason ?? "解密失败";
+      return reject(new Error(reason));
     });
 
     child.stdin.end(JSON.stringify({ version: 1, operation: "decrypt", value: envelope }));
   });
+}
+
+/** 助手正常只输出一行 JSON；容忍 Electron 在前后夹带的其它日志行。 */
+export function parseHelperOutput(stdout) {
+  const attempts = [
+    stdout.trim(),
+    ...stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).reverse(),
+  ];
+  for (const attempt of attempts) {
+    try {
+      const parsed = JSON.parse(attempt);
+      if (parsed && typeof parsed === "object" && typeof parsed.ok === "boolean") return parsed;
+    } catch {
+      // 不是 JSON 的输出行，继续找下一行。
+    }
+  }
+  return undefined;
 }
 
 async function verifyToken(token, userId) {
@@ -274,6 +330,7 @@ async function main() {
   let authFile;
   try {
     exe = findExisting(EXE_CANDIDATES, " WorkBuddy 客户端");
+    exe = resolveRuntimeExe(exe);
     authFile = findExisting(AUTH_FILE_CANDIDATES, " WorkBuddy 凭据文件");
   } catch (error) {
     return fail(error.message, "先登录一次 WorkBuddy 客户端，再用 WORKBUDDY_EXE / WB_AUTH_FILE 指定路径");
@@ -295,7 +352,10 @@ async function main() {
   try {
     token = await callHelper(exe, envelope);
   } catch (error) {
-    return fail(`导出失败：${error.message}`, "客户端正在升级时容易撞上，等它启动完成再跑一次");
+    return fail(
+      `导出失败：${error.message}`,
+      "确认 WorkBuddy 已登录且不在升级；仍失败时可用 WORKBUDDY_EXE 指定 versions/<版本>/WorkBuddy-app.exe",
+    );
   }
 
   const claims = decodeJwt(token) ?? {};
@@ -375,4 +435,7 @@ async function main() {
   console.log("\n这个 token 等同于你的登录态：别提交、别发群。到期重新跑一次 npm run token。");
 }
 
-main().catch((error) => fail(`未预期的错误：${error.stack ?? error.message}`));
+const invokedDirectly = Boolean(process.argv[1]) && pathToFileURL(process.argv[1]).href === import.meta.url;
+if (invokedDirectly) {
+  main().catch((error) => fail(`未预期的错误：${error.stack ?? error.message}`));
+}
